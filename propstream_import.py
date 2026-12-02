@@ -2,7 +2,7 @@
 propstream_import.py
 ====================
 
-Import PropStream CSV exports into the leads table.
+Import PropStream CSV or XLSX exports into the leads table.
 """
 
 from __future__ import annotations
@@ -82,6 +82,7 @@ FIELD_MAP = {
     "Email 1":                   "_email1",
 
     "List Name":                 "source_list",
+    "Marketing Lists":           "source_list",
 
     # PropStream v2 export format
     "Address":                              "prop_address_line",
@@ -97,9 +98,39 @@ FIELD_MAP = {
     "Owner Occupied":                       "_owner_occupied",
     "Do Not Mail":                          "_do_not_mail",
     "Lien Amount":                          "_lien_amount",
+
+    # PropStream v2 — additional fields now mapped to scoring inputs
+    "Est. Equity":                          "_est_equity",
+    "Est. Loan-to-Value":                   "_ltv",
+    "Total Assessed Value":                 "_assessed_value",
+    "Last Sale Amount":                     "_last_sale_amount",
+    "Last Sale Recording Date":             "_last_sale_date",
+    "Total Open Loans":                     "_open_loan_count",
+    "Lot Size Sqft":                        "_lot_sqft",
+    "Total Condition":                      "_condition_total",
+    "Interior Condition":                   "_condition_interior",
+    "Exterior Condition":                   "_condition_exterior",
+    "MLS Status":                           "_mls_status",
+    "MLS Date":                             "_mls_date",
+    "MLS Amount":                           "_mls_amount",
+    "Phone 1 DNC":                          "_phone1_dnc",
+    "Phone 2 DNC":                          "_phone2_dnc",
+    "Phone 1 Type":                         "_phone1_type",
+    "Phone 2 Type":                         "_phone2_type",
+    "Email 2":                              "_email2",
+    "Email 3":                              "_email3",
 }
 
 TRUE_VALS = {"yes", "y", "true", "1", "x", "t"}
+
+FORECLOSURE_FACTOR_SCORES = {
+    "very low": 0,
+    "low": 10,
+    "medium low": 20,
+    "medium high": 35,
+    "high": 55,
+    "very high": 75,
+}
 
 
 def _bool(v) -> Optional[int]:
@@ -155,21 +186,78 @@ def _norm_type(s: Optional[str]) -> Optional[str]:
     return s
 
 
-def parse_csv(path: str) -> list[dict]:
+def _parse_xlsx(path: str) -> list[dict]:
+    """Parse a PropStream .xlsx export into a list of raw header->value dicts."""
+    try:
+        import openpyxl
+    except ImportError:
+        raise ImportError(
+            "openpyxl is required for .xlsx imports. "
+            "Run: pip install openpyxl"
+        )
+
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    ws = wb.active
+    rows = list(ws.iter_rows(values_only=True))
+    if not rows:
+        return []
+
+    headers = [str(h).strip() if h is not None else "" for h in rows[0]]
+    result = []
+    for data_row in rows[1:]:
+        raw = {}
+        for header, value in zip(headers, data_row):
+            if header and value is not None and value != "":
+                raw[header] = str(value).strip()
+        if raw:
+            result.append(raw)
+    wb.close()
+    return result
+
+
+def _parse_csv(path: str) -> list[dict]:
+    """Parse a PropStream .csv export into a list of raw header->value dicts."""
     rows = []
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
         reader = csv.DictReader(f)
         for raw in reader:
-            row = {}
-            for header, value in raw.items():
-                if header is None or value in (None, ""):
-                    continue
-                key = FIELD_MAP.get(header.strip())
-                if key:
-                    row[key] = value.strip()
-            if row.get("prop_address_line"):
+            row = {k.strip(): v.strip() for k, v in raw.items()
+                   if k is not None and v not in (None, "")}
+            if row:
                 rows.append(row)
     return rows
+
+
+def _map_fields(raw_rows: list[dict]) -> list[dict]:
+    """Apply FIELD_MAP to a list of raw dicts, keeping only address rows."""
+    mapped = []
+    for raw in raw_rows:
+        row = {}
+        for header, value in raw.items():
+            key = FIELD_MAP.get(header)
+            if key:
+                row[key] = value
+        if row.get("prop_address_line"):
+            mapped.append(row)
+    return mapped
+
+
+def parse_file(path: str) -> list[dict]:
+    """
+    Parse a PropStream export — auto-detects CSV vs XLSX by extension.
+    Returns a list of mapped field dicts ready for normalize_row().
+    """
+    lower = path.lower()
+    if lower.endswith(".xlsx") or lower.endswith(".xls"):
+        raw_rows = _parse_xlsx(path)
+    else:
+        raw_rows = _parse_csv(path)
+    return _map_fields(raw_rows)
+
+
+def parse_csv(path: str) -> list[dict]:
+    """Backward-compatible alias for parse_file()."""
+    return parse_file(path)
 
 
 def normalize_row(row: dict) -> dict:
@@ -186,19 +274,42 @@ def normalize_row(row: dict) -> dict:
                   row.get("_mail_state"), row.get("_mail_zip")]
     owner_mailing = ", ".join(p for p in mail_parts if p) or None
 
-    phone = (row.get("_phone_mobile") or row.get("_phone1")
-             or row.get("_phone2"))
+    # Phone: prefer non-DNC numbers
+    phone = None
+    for phone_key, dnc_key in [("_phone_mobile", None),
+                                ("_phone1", "_phone1_dnc"),
+                                ("_phone2", "_phone2_dnc")]:
+        candidate = row.get(phone_key)
+        if candidate:
+            dnc = row.get(dnc_key, "")
+            if str(dnc).strip().lower() not in ("yes", "y", "true", "1"):
+                phone = candidate
+                break
+    if not phone:
+        phone = row.get("_phone_mobile") or row.get("_phone1") or row.get("_phone2")
+
     owner_phone = _normalize_phone(phone) if phone else None
-    owner_email = row.get("_email1")
+    owner_email = (row.get("_email1") or row.get("_email2") or row.get("_email3"))
 
     arv = _num(row.get("estimated_arv"))
     mortgage = _num(row.get("mortgage_balance")) or 0
+
+    est_equity = _num(row.get("_est_equity"))
+    if arv is None and est_equity is not None and mortgage is not None:
+        arv = est_equity + mortgage
+
     free_and_clear = 1 if (arv and arv > 0 and mortgage == 0) else 0
     repair = _num(row.get("estimated_repair"))
     if repair is None and arv:
         repair = arv * 0.15
 
     pre_fc = _bool(row.get("pre_foreclosure"))
+
+    ff_label = (row.get("_foreclosure_factor") or "").strip().lower()
+    ff_score = FORECLOSURE_FACTOR_SCORES.get(ff_label)
+    if ff_score is not None and ff_score >= 55 and not pre_fc:
+        pre_fc = 1
+
     tax_yrs = _int(row.get("tax_delinquent_yrs"))
     if tax_yrs is None and _bool(row.get("_tax_flag")):
         tax_yrs = 1
@@ -208,12 +319,29 @@ def normalize_row(row: dict) -> dict:
         ms = row.get("_mail_state")
         ps = row.get("prop_state")
         absentee_miles = 500 if (ms and ps and ms != ps) else 150
+    if absentee_miles is None and _bool(row.get("_owner_occupied")) == 0:
+        absentee_miles = 150
 
     years_owned = _int(row.get("years_owned"))
     if years_owned is None and row.get("_ownership_months"):
         m = _int(row["_ownership_months"])
         if m:
             years_owned = m // 12
+
+    expired_listing_days = _days_since(row.get("_last_listed"))
+    if expired_listing_days is None:
+        mls_status = (row.get("_mls_status") or "").strip().lower()
+        if mls_status in ("expired", "withdrawn", "cancelled"):
+            expired_listing_days = _days_since(row.get("_mls_date"))
+
+    code_viol = 1 if _bool(row.get("_cv_flag")) else 0
+    if not code_viol:
+        for cond_key in ("_condition_total", "_condition_exterior",
+                         "_condition_interior"):
+            cond = (row.get(cond_key) or "").strip().lower()
+            if cond in ("poor", "bad", "very poor", "dilapidated"):
+                code_viol = 1
+                break
 
     return {
         "property_address": property_address,
@@ -239,11 +367,11 @@ def normalize_row(row: dict) -> dict:
         "vacant": _bool(row.get("vacant")),
         "absentee_miles": absentee_miles,
         "years_owned": years_owned,
-        "code_violations": 1 if _bool(row.get("_cv_flag")) else 0,
+        "code_violations": code_viol,
         "evictions_12mo": 1 if _bool(row.get("_ev_flag")) else 0,
         "divorce": _bool(row.get("divorce")),
         "bankruptcy": _bool(row.get("bankruptcy")),
-        "expired_listing_days": _days_since(row.get("_last_listed")),
+        "expired_listing_days": expired_listing_days,
         "source_list": row.get("source_list"),
     }
 
@@ -261,12 +389,9 @@ def import_file(conn: sqlite3.Connection, path: str, *,
                 score_threshold: float = 70.0,
                 matching_buyers_fn=None) -> ImportResult:
     """
-    Parse CSV, score every row, insert rows >= score_threshold.
-
-    matching_buyers_fn: optional (lead_dict) -> int returning buyer-match
-    count.  Without it, exit score is 0 and scores run low.
+    Parse CSV or XLSX, score every row, insert rows >= score_threshold.
     """
-    parsed = parse_csv(path)
+    parsed = parse_file(path)
     result = ImportResult(total=len(parsed), imported=0, rejected=0,
                           rejections=[], inserted_ids=[])
 

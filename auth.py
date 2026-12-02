@@ -44,6 +44,11 @@ def require_auth_globally():
     if not (os.environ.get("APP_USER") and os.environ.get("APP_PASS")):
         return None  # auth disabled
 
+    # The public website (seller form, buyer sign up) needs no login.
+    from public import is_public_request
+    if is_public_request():
+        return None
+
     auth = request.authorization
     if auth and auth.username and auth.password:
         if _check(auth.username, auth.password):

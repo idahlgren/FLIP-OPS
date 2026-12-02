@@ -42,6 +42,12 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "dev-only-change-in-prod")
 app.before_request(require_auth_globally)
 
+# Public website: /site pages, plus the short paths on PUBLIC_HOSTS
+from public import bp as public_bp, public_host_router
+app.register_blueprint(public_bp)
+app.before_request(public_host_router)
+app.config["MAX_CONTENT_LENGTH"] = 80 * 1024 * 1024  # room for seller photos
+
 DB_PATH = os.environ.get("DB_PATH", "wholesale.db")
 SENDER_NAME = os.environ.get("SENDER_NAME", "Alex Chen")
 SENDER_PHONE = os.environ.get("SENDER_PHONE", "(901) 555-0199")
@@ -1504,7 +1510,7 @@ def import_csv():
         flash("no file")
         return redirect(url_for("queue"))
 
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".csv")
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(f.filename)[1] or ".csv")
     f.save(tmp.name)
     tmp.close()
 
