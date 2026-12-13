@@ -49,11 +49,11 @@ app.before_request(public_host_router)
 app.config["MAX_CONTENT_LENGTH"] = 80 * 1024 * 1024  # room for seller photos
 
 DB_PATH = os.environ.get("DB_PATH", "wholesale.db")
-SENDER_NAME = os.environ.get("SENDER_NAME", "Alex Chen")
-SENDER_PHONE = os.environ.get("SENDER_PHONE", "(901) 555-0199")
-BUSINESS_NAME = os.environ.get("BUSINESS_NAME", "Midsouth Home Partners LLC")
+SENDER_NAME = os.environ.get("SENDER_NAME", "Isaac")
+SENDER_PHONE = os.environ.get("SENDER_PHONE", "(901) 602-2144")
+BUSINESS_NAME = os.environ.get("BUSINESS_NAME", "Dahlgren's Real Estate LLC")
 BUSINESS_ADDRESS = os.environ.get("BUSINESS_ADDRESS",
-                                   "123 Main St, Memphis, TN 38103")
+                                   "")
 
 
 def get_db():

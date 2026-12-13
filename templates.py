@@ -17,141 +17,50 @@ from typing import Optional
 
 
 TEMPLATES = {
-    ("probate", "email"): {
-        "id": "probate_email_v1",
-        "subject": "Re: the house on {street_name}",
-        "body": (
-            "Hi {owner_first_name},\n\n"
-            "I saw the property at {property_address} has been in the family "
-            "for a while, and it looks like it's now on your plate to figure out. "
-            "Managing an inherited place from a distance is rarely simple.\n\n"
-            "I'm a local buyer in Memphis and I buy houses like this as-is — "
-            "no repairs, no showings, no agent fees. If you're open to it, I'd "
-            "love to put together a fair cash number this week.\n\n"
-            "Would you be open to a short call Thursday or Friday?\n\n"
-            "— {sender_name}\n{business_name} · Memphis, TN"
-        ),
+    ('probate', 'email'): {
+        "id": "probate_email_v2",
+        "subject": 'The house on {street_name}',
+        "body": "Hey {owner_first_name},\n\nI'm {sender_name} with {business_name}. I came across {property_address} and wondered if it's been left on your plate to figure out.\n\nI'm not an agent. I connect owners with cash buyers and make a fee when it works out.\n\nIf you're curious, reply here or call or text me at {sender_phone}.\n\n{sender_name}\n{business_name}\ndahlgrensrealestate.com",
     },
-    ("probate", "mail"): {
-        "id": "probate_mail_v1",
+    ('probate', 'mail'): {
+        "id": "probate_mail_v2",
         "subject": None,
-        "body": (
-            "Dear {owner_first_name},\n\n"
-            "I know inheriting a property comes with a lot — paperwork, distance, "
-            "sometimes memories you're not ready to sort through. I live and buy "
-            "houses here in Memphis, and I work with families in your situation.\n\n"
-            "If selling {property_address} quietly would be a weight off, I'd like "
-            "to be the one to help. Cash, as-is, on your timeline.\n\n"
-            "You can reach me at {sender_phone} any time. No pressure, no obligation.\n\n"
-            "Warmly,\n{sender_name}\n{business_name}"
-        ),
+        "body": "Hey {owner_first_name}!\n\nI'm {sender_name} with {business_name}. I came across {property_address} and wondered if it's been left on your plate to figure out.\n\nI'm not an agent. I connect owners with cash buyers and make a fee when it works out.\n\nNo pressure at all. Call or text me at {sender_phone}, or tell me about the house at dahlgrensrealestate.com.\n\n{sender_name}\n{business_name}",
     },
-    ("probate", "call"): {
-        "id": "probate_call_v1",
+    ('probate', 'call'): {
+        "id": "probate_call_v2",
         "subject": None,
-        "body": (
-            "OPENER:\nHi, is this {owner_first_name}? This is {sender_name} "
-            "calling from Memphis. I'm a local buyer and I'm calling about "
-            "the property on {street_name}. Got a minute?\n\n"
-            "IF YES:\nI understand the place came to you through family. "
-            "I buy houses like this as-is, for cash, without repairs or showings.\n\n"
-            "QUESTIONS (in order):\n"
-            "  1. How are you thinking about it — keep, rent, or sell?\n"
-            "  2. When was the last time anyone was out there?\n"
-            "  3. Any tenants or family using it?\n"
-            "  4. What kind of shape do you think it's in?\n"
-            "  5. Any back taxes or liens?\n"
-            "  6. If you sold, what number makes it worth your time?\n\n"
-            "DO NOT:\n"
-            "  · Throw out a number first. Let them anchor.\n"
-            "  · Say 'wholesaler' or 'assignment'.\n"
-            "  · Promise a number before seeing comps and condition.\n\n"
-            "CLOSE:\nI'll pull comps, get back to you {tomorrow_day} with a range."
-        ),
+        "body": "OPENER:\nHi, is this {owner_first_name}? This is {sender_name} with {business_name}. I'm calling about {street_name}. Got a minute?\n\nSAY UP FRONT:\nJust so you know up front, I'm not the end buyer or an agent. I get a house under contract, pass that contract to a cash buyer and make a fee for doing it.\n\nQUESTIONS:\n  1. Are you thinking keep, rent or sell?\n  2. When was anyone last out there?\n  3. Anyone living in it?\n  4. What shape is it in?\n  5. Any back taxes or liens?\n\nDO NOT:\n  * Say you're the buyer or an agent.\n  * Promise a price before comps and condition.\n  * Push. A no is a no.\n\nCLOSE:\nI'll look at the numbers and get back to you {tomorrow_day}.",
     },
-    ("pre_foreclosure", "email"): {
-        "id": "pre_foreclosure_email_v1",
-        "subject": "About {property_address}",
-        "body": (
-            "Hi {owner_first_name},\n\n"
-            "I understand the situation at {property_address} may be coming "
-            "to a head. I'm not a bank or a lender — I'm a local Memphis buyer, "
-            "and I've helped families in your position get out ahead of "
-            "foreclosure with cash in hand.\n\n"
-            "Reply or call me at {sender_phone}. Even if we don't do business, "
-            "I can point you to people who help for free.\n\n"
-            "— {sender_name}\n{business_name}"
-        ),
+    ('pre_foreclosure', 'email'): {
+        "id": "pre_foreclosure_email_v2",
+        "subject": 'About {property_address}',
+        "body": "Hey {owner_first_name},\n\nI'm {sender_name} with {business_name}. I'm reaching out about {property_address}. If money or timing is getting tight on it, selling might be one option.\n\nI'm not an agent. I connect owners with cash buyers and make a fee when it works out.\n\nA lawyer or a free HUD approved housing counselor can walk you through your other options too.\n\nIf you're curious, reply here or call or text me at {sender_phone}.\n\n{sender_name}\n{business_name}\ndahlgrensrealestate.com",
     },
-    ("pre_foreclosure", "mail"): {
-        "id": "pre_foreclosure_mail_v1",
+    ('pre_foreclosure', 'mail'): {
+        "id": "pre_foreclosure_mail_v2",
         "subject": None,
-        "body": (
-            "Dear {owner_first_name},\n\n"
-            "I understand the situation at {property_address} may be heading "
-            "somewhere no one wants it to go. I'm a local Memphis buyer, and "
-            "I work with homeowners who need to move fast.\n\n"
-            "Cash, as-is, close in 10 days. You walk away with money in pocket, "
-            "not a foreclosure on your record.\n\n"
-            "Call me at {sender_phone} — no pressure.\n\n"
-            "— {sender_name}\n{business_name}"
-        ),
+        "body": "Hey {owner_first_name}!\n\nI'm {sender_name} with {business_name}. I'm reaching out about {property_address}. If money or timing is getting tight on it, selling might be one option.\n\nI'm not an agent. I connect owners with cash buyers and make a fee when it works out.\n\nA lawyer or a free HUD approved housing counselor can walk you through your other options too.\n\nNo pressure at all. Call or text me at {sender_phone}, or tell me about the house at dahlgrensrealestate.com.\n\n{sender_name}\n{business_name}",
     },
-    ("pre_foreclosure", "call"): {
-        "id": "pre_foreclosure_call_v1",
+    ('pre_foreclosure', 'call'): {
+        "id": "pre_foreclosure_call_v2",
         "subject": None,
-        "body": (
-            "OPENER:\nHi, is this {owner_first_name}? {sender_name} here, "
-            "local buyer in Memphis. Calling about {street_name}.\n\n"
-            "IF THEY'RE OPEN:\nI buy houses for cash before foreclosure. "
-            "Closed deals in 10 days when people needed it. No fees, no repairs.\n\n"
-            "QUESTIONS:\n"
-            "  1. How far behind are you?\n"
-            "  2. Has the bank given you a date?\n"
-            "  3. What would walking away with cash look like for you?\n"
-            "  4. Still living there?\n"
-            "  5. Any other liens or taxes?\n\n"
-            "TONE: calm, not urgent. They have enough urgency already.\n"
-            "DO NOT promise anything before you've seen the house and comps."
-        ),
+        "body": "OPENER:\nHi, is this {owner_first_name}? This is {sender_name} with {business_name}. I'm calling about {street_name}. Got a minute?\n\nSAY UP FRONT:\nJust so you know up front, I'm not the end buyer or an agent. I get a house under contract, pass that contract to a cash buyer and make a fee for doing it.\n\nQUESTIONS:\n  1. Is there a date from the lender or county?\n  2. Are you living there?\n  3. What shape is it in?\n  4. Any other liens or back taxes?\n  5. What would you need out of it?\n\nDO NOT:\n  * Say you're the buyer or an agent.\n  * Promise a price before comps and condition.\n  * Push. A no is a no.\n\nCLOSE:\nI'll look at the numbers and get back to you {tomorrow_day}.",
     },
-    ("general", "email"): {
-        "id": "general_email_v1",
-        "subject": "About {property_address}",
-        "body": (
-            "Hi {owner_first_name},\n\n"
-            "I'm {sender_name}, a local Memphis buyer. I'm interested in "
-            "{property_address} and wanted to see if selling might make sense.\n\n"
-            "Cash, as-is, no repairs or fees. Reply or call {sender_phone}.\n\n"
-            "— {sender_name}\n{business_name}"
-        ),
+    ('general', 'email'): {
+        "id": "general_email_v2",
+        "subject": 'Your house on {street_name}',
+        "body": "Hey {owner_first_name},\n\nI'm {sender_name} with {business_name}. Is your place on {street_name} something you've thought about selling?\n\nI'm not an agent. I connect owners with cash buyers and make a fee when it works out.\n\nIf you're curious, reply here or call or text me at {sender_phone}.\n\n{sender_name}\n{business_name}\ndahlgrensrealestate.com",
     },
-    ("general", "mail"): {
-        "id": "general_mail_v1",
+    ('general', 'mail'): {
+        "id": "general_mail_v2",
         "subject": None,
-        "body": (
-            "Dear {owner_first_name},\n\n"
-            "I'm {sender_name}, a local buyer in Memphis. I'm interested in "
-            "{property_address} and wanted to see if selling would be of "
-            "interest to you.\n\n"
-            "Cash, as-is, your timeline. Call me at {sender_phone}.\n\n"
-            "— {sender_name}\n{business_name}"
-        ),
+        "body": "Hey {owner_first_name}!\n\nI'm {sender_name} with {business_name}. Is your place on {street_name} something you've thought about selling?\n\nI'm not an agent. I connect owners with cash buyers and make a fee when it works out.\n\nNo pressure at all. Call or text me at {sender_phone}, or tell me about the house at dahlgrensrealestate.com.\n\n{sender_name}\n{business_name}",
     },
-    ("general", "call"): {
-        "id": "general_call_v1",
+    ('general', 'call'): {
+        "id": "general_call_v2",
         "subject": None,
-        "body": (
-            "OPENER:\nHi, is this {owner_first_name}? {sender_name}, local "
-            "buyer in Memphis. Calling about {street_name} — got a minute?\n\n"
-            "QUESTIONS:\n"
-            "  1. How long have you owned it?\n"
-            "  2. Anyone living there now?\n"
-            "  3. What kind of condition is it in?\n"
-            "  4. Ever thought about selling?\n"
-            "  5. If so, what price would make it worth your time?\n\n"
-            "DO NOT push. Not interested today = mark dead, move on."
-        ),
+        "body": "OPENER:\nHi, is this {owner_first_name}? This is {sender_name} with {business_name}. I'm calling about {street_name}. Got a minute?\n\nSAY UP FRONT:\nJust so you know up front, I'm not the end buyer or an agent. I get a house under contract, pass that contract to a cash buyer and make a fee for doing it.\n\nQUESTIONS:\n  1. How long have you had it?\n  2. Anyone living there?\n  3. What shape is it in?\n  4. Ever thought about selling?\n  5. What number would make it worth it?\n\nDO NOT:\n  * Say you're the buyer or an agent.\n  * Promise a price before comps and condition.\n  * Push. A no is a no.\n\nCLOSE:\nI'll look at the numbers and get back to you {tomorrow_day}.",
     },
 }
 
@@ -161,7 +70,7 @@ TEMPLATES = {
 # ---------------------------------------------------------------------------
 
 def _email_footer(business_name: str, business_address: str) -> str:
-    return (f"\n\n—\n{business_name}\n{business_address}\n"
+    return (f"\n\n{business_name}\n{business_address}\n"
             f"To stop receiving emails from us, reply UNSUBSCRIBE.")
 
 

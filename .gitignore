@@ -10,3 +10,9 @@ __pycache__/
 /lead_detail.html
 /buyers.html
 /enrichment.html
+
+# keep lead lists and letters out of the public repo
+*.csv
+*.pdf
+*.docx
+*.xlsx
