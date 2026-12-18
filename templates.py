@@ -65,13 +65,53 @@ TEMPLATES = {
 }
 
 
+
+# ---------------------------------------------------------------------------
+# Personal first emails (v3). Picked by situation. No scary details in a
+# first email (no mention of taxes or foreclosure). Honest: no claim to be
+# an agent or the end buyer, no claim to be local.
+# ---------------------------------------------------------------------------
+
+_EMAIL_V3 = {
+    "default": {
+        "id": "email_v3_default",
+        "subject": "quick question about {street_name}",
+        "body": "Hey {owner_first_name},\n\nMy name is {sender_name}. I work with cash buyers around Memphis and came across your place at {property_address}. Have you ever thought about selling it?\n\nIf you have, I can get you a straight answer on what it might bring as is. No repairs, no cleaning out, no showings.\n\nIf not, no worries at all and I'll leave you alone. And if you have another house or any land you'd ever sell, I'd love to hear about that too. Either way you can reply here or call or text me at {sender_phone}.\n\n{sender_name}",
+    },
+    "long_owner": {
+        "id": "email_v3_long_owner",
+        "subject": "your place on {street_name}",
+        "body": "Hey {owner_first_name},\n\nMy name is {sender_name}. It looks like you've owned {property_address} for around {years_owned} years, which is a long time to keep up a house. I work with cash buyers around Memphis and wanted to ask if you ever thought about selling it.\n\nIf you have, I can get you a straight answer on what it might bring as is. No repairs, no cleaning out, no showings.\n\nIf not, no worries at all. And if you have another house or any land you'd ever sell, I'd love to hear about that too. Either way you can reply here or call or text me at {sender_phone}.\n\n{sender_name}",
+    },
+    "absentee": {
+        "id": "email_v3_absentee",
+        "subject": "{street_name} in Memphis",
+        "body": "Hey {owner_first_name},\n\nMy name is {sender_name}. I work with cash buyers around Memphis and came across {property_address}. It looks like you're not in Memphis, so I figured looking after a house from a distance might be a pain.\n\nIf you ever thought about selling it, I can get you a straight answer on what it might bring as is. No repairs, no cleaning out, no showings, and you don't have to come down here.\n\nIf not, no worries at all. And if you have another house or any land you'd ever sell, I'd love to hear about that too. Either way you can reply here or call or text me at {sender_phone}.\n\n{sender_name}",
+    },
+    "pre_foreclosure": {
+        "id": "email_v3_pre_foreclosure",
+        "subject": "about {street_name}",
+        "body": "Hey {owner_first_name},\n\nMy name is {sender_name}. I work with cash buyers around Memphis and I'm reaching out about {property_address}. If the house has gotten to be more than you want to deal with, selling can be one option, and I'm happy to talk it through with no pressure.\n\nA free HUD approved housing counselor can also walk you through your other choices, and it's worth a call.\n\nYou can reply here or call or text me at {sender_phone}.\n\n{sender_name}",
+    },
+}
+
+
+def _pick_email_v3(lead: dict) -> dict:
+    if lead.get("archetype") == "pre_foreclosure" or lead.get("pre_foreclosure"):
+        return _EMAIL_V3["pre_foreclosure"]
+    if (lead.get("absentee_miles") or 0) >= 50:
+        return _EMAIL_V3["absentee"]
+    if (lead.get("years_owned") or 0) >= 10:
+        return _EMAIL_V3["long_owner"]
+    return _EMAIL_V3["default"]
+
 # ---------------------------------------------------------------------------
 # Compliance footers
 # ---------------------------------------------------------------------------
 
 def _email_footer(business_name: str, business_address: str) -> str:
     return (f"\n\n{business_name}\n{business_address}\n"
-            f"To stop receiving emails from us, reply UNSUBSCRIBE.")
+            f"If you'd rather not hear from me, just reply STOP and I won't email again.")
 
 
 def _mail_footer(business_name: str, business_address: str) -> str:
@@ -95,6 +135,8 @@ def compose(lead: dict, *, archetype: str, channel: str,
     assert channel in ("email", "mail", "call")
 
     tpl = TEMPLATES.get((archetype, channel)) or TEMPLATES[("general", channel)]
+    if channel == "email":
+        tpl = _pick_email_v3(lead)
 
     vars_ = _build_vars(lead, sender_name=sender_name,
                         sender_phone=sender_phone,
@@ -138,7 +180,7 @@ def _build_vars(lead: dict, *, sender_name: str, sender_phone: str,
     return {
         "owner_first_name": first,
         "owner_full_name": owner_name,
-        "property_address": addr or "(address)",
+        "property_address": (addr.split(",")[0].strip() if addr else "") or "(address)",
         "street_name": street or "(street)",
         "years_owned": yrs if yrs else "many",
         "sender_name": sender_name,

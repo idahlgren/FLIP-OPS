@@ -43,6 +43,7 @@ PUBLIC_SHORT_PATHS = {"/": "home", "/offer": "offer", "/join": "join",
                       "/thanks": "thanks", "/stuck": "stuck"}
 
 PHONE = os.environ.get("SENDER_PHONE", "(901) 602-2144")
+ADDRESS = os.environ.get("PUBLIC_ADDRESS", "Dahlgren's Real Estate LLC, c/o Registered Agents Inc, 116 Agnes Rd Ste 200, Knoxville, TN 37919")
 EMAIL = os.environ.get("PUBLIC_EMAIL", "idahlgren@dahlgrensrealestate.com")
 SHOW_ESTIMATE = os.environ.get("SHOW_ESTIMATE", "1") != "0"
 MAX_PHOTOS = 8
@@ -191,6 +192,9 @@ BASE = """<!doctype html>
   .band .img svg{position:absolute;inset:12%;width:76%;height:76%;opacity:.28}
   .band .txt{display:flex;flex-direction:column;justify-content:center;padding:90px 8vw}
   .band.flip .img{order:2}
+  .band.noimg{grid-template-columns:1fr;min-height:0}
+  .band.noimg .img{display:none}
+  .band.noimg .txt{padding:96px max(8vw,calc((100% - 820px)/2))}
   @media(max-width:860px){.band{grid-template-columns:1fr}.band .img{min-height:320px}.band.flip .img{order:0}}
   .quote{text-align:center;max-width:860px;margin:0 auto;font:italic 400 clamp(28px,3.6vw,44px)/1.25 var(--serif)}
   .brand{font-family:var(--serif);font-size:20px;text-decoration:none;letter-spacing:4px;text-transform:uppercase;color:#fff}
@@ -298,7 +302,8 @@ BASE = """<!doctype html>
     </div>
     <div>
       Call or text <a href="tel:{{ phone_digits }}">{{ phone }}</a><br>
-      <a href="mailto:{{ email }}">{{ email }}</a><br><br>
+      <a href="mailto:{{ email }}">{{ email }}</a><br>
+      <span style="opacity:.8">{{ address }}</span><br><br>
       <a href="{{ link('join') }}">Cash buyers: join my list</a>
     </div>
   </div>
@@ -310,11 +315,11 @@ BASE = """<!doctype html>
 
 
 def _render(title: str, body: str, **ctx):
-    inner = render_template_string(body, link=_link, phone=PHONE, email=EMAIL, **ctx)
+    inner = render_template_string(body, link=_link, phone=PHONE, email=EMAIL, address=ADDRESS, **ctx)
     digits = "".join(c for c in PHONE if c.isdigit())
     return render_template_string(BASE, title=title, body=inner, link=_link,
                                   body_class=ctx.get("body_class", "light"),
-                                  phone=PHONE, email=EMAIL, phone_digits="+1" + digits[-10:])
+                                  phone=PHONE, email=EMAIL, address=ADDRESS, phone_digits="+1" + digits[-10:])
 
 
 HOUSE_SVG = """<svg class="lines" viewBox="0 0 600 520" fill="none" stroke="#fff" stroke-width="1.2" aria-hidden="true">
@@ -382,7 +387,7 @@ HOME = """
  </div>
 </section>
 
-<div class="band">
+<div class="band{% if not band1 %} noimg{% endif %}">
   <div class="img" {% if band1 %}style="background-image:url('/static/site/band1.jpg')"{% endif %}>{% if not band1 %}{{ house|safe }}{% endif %}</div>
   <div class="txt" style="background:var(--paper)">
     <span class="eyebrow">Who I help</span>
@@ -397,19 +402,19 @@ HOME = """
 </div>
 
 <div class="band flip">
-  <div class="img" {% if has_photo %}style="background-image:url('/static/site/isaac.jpg');filter:grayscale(.2)"{% endif %}>
+  <div class="img" {% if has_photo %}style="background-image:url('/static/site/isaac.jpg');background-position:center 20%"{% endif %}>
     {% if not has_photo %}<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:400 120px var(--serif);color:rgba(255,255,255,.18);letter-spacing:8px">ID</div>{% endif %}
   </div>
   <div class="txt" style="background:var(--cream)">
     <span class="eyebrow">The person behind it</span>
     <h2 style="margin-top:16px">Hi, I'm <span class="hl">Isaac.</span></h2>
-    <p class="muted">I run Dahlgren's Real Estate, a small family business. You deal with me directly, not a call center.
+    <p class="muted">That's me and my fiancée. I run Dahlgren's Real Estate, a small family business. You deal with me directly, not a call center.
     I find a good cash buyer for your house and make a fee on the deal, and I'll be straight with you about the numbers,
     even if a cash sale isn't your best move.</p>
   </div>
 </div>
 
-<div class="band">
+<div class="band{% if not band2 %} noimg{% endif %}">
   <div class="img" {% if band2 %}style="background-image:url('/static/site/band2.jpg')"{% endif %}>{% if not band2 %}{{ house|safe }}{% endif %}</div>
   <div class="txt" style="background:var(--paper)">
     <span class="eyebrow">Out of state owners</span>
@@ -624,7 +629,7 @@ JOIN = """
 @bp.route("/site")
 def home():
     here = lambda n: os.path.exists(os.path.join(os.path.dirname(__file__), "static", "site", n))
-    return _render("Sell your Memphis house as is", HOME, house=HOUSE_SVG,
+    return _render("Sell your Memphis house as is", HOME, house="",
                    has_photo=_has_photo_of_isaac(), hero_photo=here("hero.jpg"),
                    band1=here("band1.jpg"), band2=here("band2.jpg"), body_class="home")
 

@@ -43,7 +43,7 @@ class SendResult:
 
 def _config() -> tuple[str, str, str]:
     user = os.environ.get("SMTP_USER", "").strip()
-    pw = os.environ.get("SMTP_PASS", "").strip()
+    pw = os.environ.get("SMTP_PASS", "").replace(" ", "").strip()
     from_name = os.environ.get("SMTP_FROM_NAME", "").strip()
     return user, pw, from_name
 

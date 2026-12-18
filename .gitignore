@@ -16,3 +16,7 @@ __pycache__/
 *.pdf
 *.docx
 *.xlsx
+*.bak-*
+*.bak
+.w
+local_settings.env

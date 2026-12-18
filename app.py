@@ -18,6 +18,9 @@ Routes
 
 from __future__ import annotations
 
+import csv
+import datetime
+import io
 import os
 import tempfile
 from flask import (Flask, request, redirect, url_for,
@@ -47,6 +50,21 @@ from public import bp as public_bp, public_host_router
 app.register_blueprint(public_bp)
 app.before_request(public_host_router)
 app.config["MAX_CONTENT_LENGTH"] = 80 * 1024 * 1024  # room for seller photos
+
+def _load_local_settings():
+    """Read KEY=VALUE lines from local_settings.env (never pushed to GitHub)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local_settings.env")
+    if not os.path.exists(path):
+        return
+    for line in open(path, encoding="utf-8"):
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            if v.strip():
+                os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
+
+_load_local_settings()
 
 DB_PATH = os.environ.get("DB_PATH", "wholesale.db")
 SENDER_NAME = os.environ.get("SENDER_NAME", "Isaac")
@@ -80,7 +98,7 @@ QUEUE_TPL = """
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Queue — Wholesale tool</title>
+<title>Queue — Dahlgren's Real Estate</title>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -118,7 +136,7 @@ QUEUE_TPL = """
     padding-bottom: 1.15rem;
     border-bottom: 1px solid #262d38;
   }
-  .site-logo img { height: 70px; display: block; }
+  .site-logo { color: #e8eaed; font-size: 22px; font-weight: 600; text-decoration: none; letter-spacing: 0.2px; }
   nav {
     display: flex;
     gap: 1.75rem;
@@ -154,6 +172,9 @@ QUEUE_TPL = """
     flex: 1 1 115px;
     min-width: 115px;
   }
+  .summary a.card { text-decoration: none; color: inherit; display: block; cursor: pointer; }
+  .summary a.card:hover { border-color: #3b4656; }
+  .summary a.card.active { border-color: #4f8cff; background: #232b36; }
   .summary .label {
     font-size: 10px;
     color: #8892a0;
@@ -344,10 +365,13 @@ QUEUE_TPL = """
 <body>
 
 <div class="site-header">
-  <a class="site-logo" href="{{ url_for('queue') }}"><img src="{{ url_for('static', filename='logo.png') }}" alt="Dogman's Flip Ops" /></a>
+  <a class="site-logo" href="{{ url_for('queue') }}">Dahlgren's Real Estate</a>
   <nav>
     <a href="{{ url_for('queue') }}" class="current">Queue</a>
     <a href="{{ url_for('buyers_page') }}">Buyers</a>
+    <a href="{{ url_for('deals_page') }}">Deals</a>
+    <a href="{{ url_for('search_page') }}">Search</a>
+    <a href="{{ url_for('outreach_page') }}">Outreach</a>
   </nav>
 </div>
 
@@ -358,14 +382,38 @@ QUEUE_TPL = """
 <div class="header-row">
   <h1>Queue</h1>
   <div class="meta">{{ leads | length }} active</div>
+  <a href="{{ url_for('new_lead') }}" style="margin-left:auto;font-size:13px">+ Add lead</a>
 </div>
 
+{% if due %}
+<div class="section-divider" style="margin-top:0">
+  <h2>Follow-ups due ({{ due | length }})</h2>
+  <table>
+    <tbody>
+    {% for d in due %}
+      <tr>
+        <td style="width:110px">{% if d.next_action_date < today %}<span class="pill attempted">overdue</span> {% endif %}{{ d.next_action_date }}</td>
+        <td><a class="property-link" href="{{ url_for('lead_detail', lead_id=d.id) }}">{{ d.property_address }}</a></td>
+        <td>{{ d.next_action or "follow up" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
 <div class="summary">
+  {% if counts %}
+    <a class="card {% if not stage_filter %}active{% endif %}" href="{{ url_for('queue') }}">
+      <div class="label">all</div>
+      <div class="val">{{ counts.values() | sum }}</div>
+    </a>
+  {% endif %}
   {% for stage, count in counts.items() %}
-    <div class="card">
+    <a class="card {% if stage == stage_filter %}active{% endif %}" href="{{ url_for('queue', stage=stage) }}">
       <div class="label">{{ stage }}</div>
       <div class="val">{{ count }}</div>
-    </div>
+    </a>
   {% endfor %}
   {% if not counts %}
     <div class="card">
@@ -375,6 +423,11 @@ QUEUE_TPL = """
   {% endif %}
 </div>
 
+<p>
+  {% if view == 'reached' %}<a href="{{ url_for('queue') }}">All leads</a> · <strong>Reached out</strong>
+  {% else %}<strong>All leads</strong> · <a href="{{ url_for('queue', view='reached') }}">Reached out</a>{% endif %}
+</p>
+
 <div class="table-wrap">
   <table>
     <thead>
@@ -383,7 +436,7 @@ QUEUE_TPL = """
         <th>Property</th>
         <th style="width: 180px;">Owner</th>
         <th style="width: 110px;">Stage</th>
-        <th style="width: 130px;">Archetype</th>
+        <th style="width: 130px;">Reached out</th>
       </tr>
     </thead>
     <tbody>
@@ -393,7 +446,7 @@ QUEUE_TPL = """
           <td><a class="property-link" href="{{ url_for('lead_detail', lead_id=lead.id) }}">{{ lead.property_address }}</a></td>
           <td class="owner">{{ lead.owner_name or '—' }}</td>
           <td><span class="pill {{ lead.stage }}">{{ lead.stage }}</span></td>
-          <td class="archetype">{{ lead.archetype or '—' }}</td>
+          <td>{% if lead.reached %}<span class="pill attempted">{{ lead.reached }}</span>{% else %}—{% endif %}</td>
         </tr>
       {% endfor %}
       {% if not leads %}
@@ -403,6 +456,16 @@ QUEUE_TPL = """
       {% endif %}
     </tbody>
   </table>
+</div>
+
+<div class="section-divider">
+  <h2>Mark letters as mailed</h2>
+  <form class="import-form" action="{{ url_for('mailed') }}" method="post" enctype="multipart/form-data">
+    <input type="file" name="csv" accept=".csv" required />
+    <input type="date" name="date" required />
+    <button class="primary" type="submit">Mark mailed</button>
+    <span class="hint">Upload the list you mailed (needs an Address column) and pick the day you sent it.</span>
+  </form>
 </div>
 
 <div class="section-divider" id="import-section">
@@ -422,11 +485,25 @@ QUEUE_TPL = """
 @app.route("/")
 def queue():
     conn = get_db()
-    rows = db_module.list_leads(conn, limit=200)
+    view = request.args.get("view", "")
+    stage_filter = request.args.get("stage", "")
+    if stage_filter not in db_module.LEAD_STAGES:
+        stage_filter = ""
+    rows = (db_module.reached_leads(conn) if view == "reached"
+            else db_module.list_leads(conn, stage=stage_filter or None, limit=200))
+    reached = db_module.last_outreach(conn)
+    verbs = {"mail": "Mailed", "email": "Emailed", "sms": "Texted", "call": "Called"}
     for r in rows:
         r["tier"] = _tier_letter(r.get("score") or 0)
+        if r["id"] in reached:
+            channel, day = reached[r["id"]]
+            d = datetime.date.fromisoformat(day)
+            r["reached"] = f"{verbs[channel]} {d:%b} {d.day}"
     counts = db_module.queue_counts(conn)
-    return render_template_string(QUEUE_TPL, leads=rows, counts=counts)
+    today = datetime.date.today().isoformat()
+    due = db_module.due_followups(conn, today)
+    return render_template_string(QUEUE_TPL, leads=rows, counts=counts, view=view,
+                                  due=due, today=today, stage_filter=stage_filter)
 
 
 # ---------------------------------------------------------------------------
@@ -439,7 +516,7 @@ LEAD_TPL = """
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>{{ lead.property_address }} — Wholesale tool</title>
+<title>{{ lead.property_address }} — Dahlgren's Real Estate</title>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -477,7 +554,7 @@ LEAD_TPL = """
     padding-bottom: 1.15rem;
     border-bottom: 1px solid #262d38;
   }
-  .site-logo img { height: 70px; display: block; }
+  .site-logo { color: #e8eaed; font-size: 22px; font-weight: 600; text-decoration: none; letter-spacing: 0.2px; }
   nav {
     display: flex;
     gap: 1.75rem;
@@ -917,15 +994,29 @@ LEAD_TPL = """
     .msg.inbound { margin-left: 0; }
     .factor .weight { display: none; }
   }
+
+  .panel input[type=text], .panel input:not([type]), .panel input[type=date],
+  .panel select, .panel textarea {
+    width: 100%; min-width: 160px; font: inherit; font-size: 14px;
+    padding: 0.5rem 0.7rem; background: #161b22; color: #e8eaed;
+    border: 1px solid #3a4252; border-radius: 6px;
+  }
+  .panel input:focus, .panel select:focus, .panel textarea:focus {
+    outline: none; border-color: #4da3ff;
+  }
+  .panel table.kv td:first-child { white-space: nowrap; }
 </style>
 </head>
 <body>
 
 <div class="site-header">
-  <a class="site-logo" href="{{ url_for('queue') }}"><img src="{{ url_for('static', filename='logo.png') }}" alt="Dogman's Flip Ops" /></a>
+  <a class="site-logo" href="{{ url_for('queue') }}">Dahlgren's Real Estate</a>
   <nav>
     <a href="{{ url_for('queue') }}">Queue</a>
     <a href="{{ url_for('buyers_page') }}">Buyers</a>
+    <a href="{{ url_for('deals_page') }}">Deals</a>
+    <a href="{{ url_for('search_page') }}">Search</a>
+    <a href="{{ url_for('outreach_page') }}">Outreach</a>
   </nav>
 </div>
 
@@ -982,12 +1073,67 @@ LEAD_TPL = """
     <tr><td>Email</td><td>{{ lead.owner_email or '—' }}</td></tr>
     <tr><td>Mailing</td><td>{{ lead.owner_mailing or '—' }}</td></tr>
     <tr><td>ARV / repair</td><td>${{ '{:,.0f}'.format(lead.estimated_arv or 0) }} / ${{ '{:,.0f}'.format(lead.estimated_repair or 0) }}</td></tr>
+    <tr><td>Seller asking</td><td>{% if lead.seller_asking %}${{ '{:,.0f}'.format(lead.seller_asking) }}{% else %}—{% endif %}</td></tr>
+    <tr><td>Our offer</td><td>{% if lead.our_offer %}${{ '{:,.0f}'.format(lead.our_offer) }}{% else %}—{% endif %}</td></tr>
+    <tr><td>Next action</td><td>{% if lead.next_action_date %}{{ lead.next_action_date }}{% if lead.next_action %} · {{ lead.next_action }}{% endif %}{% else %}—{% endif %}</td></tr>
+    <tr><td>Inspection ends</td><td>{{ lead.inspection_deadline or '—' }}</td></tr>
+    <tr><td>Closing</td><td>{{ lead.closing_date or '—' }}</td></tr>
+    {% if lead.estimated_arv %}<tr><td>70% max price</td><td>${{ '{:,.0f}'.format(0.7 * lead.estimated_arv - (lead.estimated_repair or 0)) }} <span style="color:#5f6977">(before your fee)</span></td></tr>{% endif %}
     <tr><td>Mortgage</td><td>${{ '{:,.0f}'.format(lead.mortgage_balance or 0) }}{% if lead.free_and_clear %} <span class="free-clear">free &amp; clear</span>{% endif %}</td></tr>
     <tr><td>Beds / baths</td><td>{{ lead.bedrooms or '?' }} / {{ lead.bathrooms or '?' }}</td></tr>
     <tr><td>Sqft / year</td><td>{{ lead.square_feet or '?' }} / {{ lead.year_built or '?' }}</td></tr>
     <tr><td>Years owned</td><td>{{ lead.years_owned or '?' }}</td></tr>
     <tr><td>Source list</td><td>{{ lead.source_list or '—' }}</td></tr>
   </table>
+</div>
+
+<div class="panel">
+  <h2>Edit numbers</h2>
+  <form method="post" action="{{ url_for('lead_edit', lead_id=lead.id) }}">
+    <table class="kv">
+      <tr><td>ARV</td><td><input name="estimated_arv" inputmode="decimal" value="{{ '%.0f' % lead.estimated_arv if lead.estimated_arv else '' }}" placeholder="105000" /></td></tr>
+      <tr><td>Repairs</td><td><input name="estimated_repair" inputmode="decimal" value="{{ '%.0f' % lead.estimated_repair if lead.estimated_repair else '' }}" placeholder="37200" /></td></tr>
+      <tr><td>Seller asking</td><td><input name="seller_asking" inputmode="decimal" value="{{ '%.0f' % lead.seller_asking if lead.seller_asking else '' }}" /></td></tr>
+      <tr><td>Our offer</td><td><input name="our_offer" inputmode="decimal" value="{{ '%.0f' % lead.our_offer if lead.our_offer else '' }}" /></td></tr>
+      <tr><td>Next action</td><td><input name="next_action" value="{{ lead.next_action or '' }}" placeholder="call Stanley" /></td></tr>
+      <tr><td>Next action date</td><td><input type="date" name="next_action_date" value="{{ lead.next_action_date or '' }}" /></td></tr>
+      <tr><td>Inspection ends</td><td><input type="date" name="inspection_deadline" value="{{ lead.inspection_deadline or '' }}" /></td></tr>
+      <tr><td>Closing date</td><td><input type="date" name="closing_date" value="{{ lead.closing_date or '' }}" /></td></tr>
+      <tr><td>Notes</td><td><textarea name="notes" rows="3" style="width:100%">{{ lead.notes or '' }}</textarea></td></tr>
+    </table>
+    <button type="submit" class="primary" style="margin-top:10px">Save</button>
+  </form>
+</div>
+
+<div class="panel">
+  <h2>Buyer offers</h2>
+  {% if offers %}
+  <table class="kv">
+    {% for o in offers %}
+    <tr>
+      <td>{{ o.buyer_name }}</td>
+      <td>{% if o.offered_price %}${{ '{:,.0f}'.format(o.offered_price) }}{% if lead.our_offer %} <span style="color:#5f6977">(fee ${{ '{:,.0f}'.format(o.offered_price - lead.our_offer) }})</span>{% endif %}{% else %}no price yet{% endif %}</td>
+      <td>
+        <form method="post" action="{{ url_for('offer_status', offer_id=o.id) }}" style="display:flex;gap:6px">
+          <input type="hidden" name="lead_id" value="{{ lead.id }}" />
+          <select name="status" onchange="this.form.submit()">
+            {% for s in offer_statuses %}<option value="{{ s }}" {% if s == o.status %}selected{% endif %}>{{ s }}</option>{% endfor %}
+          </select>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="hint">No buyer offers logged yet.</p>{% endif %}
+  <form method="post" action="{{ url_for('add_offer', lead_id=lead.id) }}" style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">
+    <select name="buyer_id" required>
+      <option value="">buyer...</option>
+      {% for b in all_buyers %}<option value="{{ b.id }}">{{ b.name }}</option>{% endfor %}
+    </select>
+    <input name="offered_price" inputmode="decimal" placeholder="price" style="width:110px" />
+    <select name="status">{% for s in offer_statuses %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select>
+    <button type="submit" class="primary">Log offer</button>
+  </form>
 </div>
 
 {% if ai_analysis or ai_actions %}
@@ -1137,6 +1283,9 @@ def lead_detail(lead_id):
         LEAD_TPL, lead=lead, factors=s["factors"], buyer_matches=matches,
         messages=messages, draft=draft,
         stages=db_module.LEAD_STAGES,
+        offers=db_module.get_offers_for_lead(conn, lead_id),
+        all_buyers=db_module.list_buyers(conn),
+        offer_statuses=db_module.OFFER_STATUSES,
         email_available=email_configured(),
         ai_score=ai_score, ai_analysis=ai_analysis,
         ai_actions=ai_actions, ai_draft=ai_draft,
@@ -1177,6 +1326,211 @@ def lead_log_message(lead_id):
     return redirect(url_for("lead_detail", lead_id=lead_id))
 
 
+def _money(v):
+    """'$105,000' -> 105000.0; blank -> None."""
+    v = (v or "").replace("$", "").replace(",", "").strip()
+    if not v:
+        return None
+    try:
+        return float(v)
+    except ValueError:
+        return "bad"
+
+
+@app.route("/leads/<lead_id>/edit", methods=["POST"])
+def lead_edit(lead_id):
+    conn = get_db()
+    if not db_module.get_lead(conn, lead_id):
+        abort(404)
+    updates = {}
+    for field in ("estimated_arv", "estimated_repair", "seller_asking", "our_offer"):
+        val = _money(request.form.get(field))
+        if val == "bad":
+            flash(f"{field.replace('_', ' ')} must be a number, nothing saved")
+            return redirect(url_for("lead_detail", lead_id=lead_id))
+        updates[field] = val
+    for field in ("next_action_date", "inspection_deadline", "closing_date"):
+        raw = (request.form.get(field) or "").strip()
+        if raw:
+            try:
+                datetime.date.fromisoformat(raw)
+            except ValueError:
+                flash(f"{field.replace('_', ' ')} is not a valid date, nothing saved")
+                return redirect(url_for("lead_detail", lead_id=lead_id))
+        updates[field] = raw or None
+    updates["next_action"] = (request.form.get("next_action") or "").strip() or None
+    updates["notes"] = (request.form.get("notes") or "").strip() or None
+    db_module.update_lead(conn, lead_id, updates)
+    flash("saved")
+    return redirect(url_for("lead_detail", lead_id=lead_id))
+
+
+@app.route("/leads/<lead_id>/offers", methods=["POST"])
+def add_offer(lead_id):
+    conn = get_db()
+    if not db_module.get_lead(conn, lead_id):
+        abort(404)
+    buyer_id = request.form.get("buyer_id")
+    status = request.form.get("status") or "sent"
+    price = _money(request.form.get("offered_price"))
+    if not buyer_id or price == "bad" or status not in db_module.OFFER_STATUSES:
+        flash("offer not saved: pick a buyer and use a number for the price")
+        return redirect(url_for("lead_detail", lead_id=lead_id))
+    db_module.create_offer(conn, lead_id=lead_id, buyer_id=buyer_id,
+                           offered_price=price, status=status)
+    flash("offer logged")
+    return redirect(url_for("lead_detail", lead_id=lead_id))
+
+
+@app.route("/offers/<offer_id>/status", methods=["POST"])
+def offer_status(offer_id):
+    conn = get_db()
+    status = request.form.get("status")
+    if status not in db_module.OFFER_STATUSES:
+        abort(400)
+    db_module.set_offer_status(conn, offer_id, status)
+    return redirect(url_for("lead_detail", lead_id=request.form.get("lead_id", "")))
+
+
+_DEALS_BODY = """<body>
+
+<div class="site-header">
+  <a class="site-logo" href="{{ url_for('queue') }}">Dahlgren's Real Estate</a>
+  <nav>
+    <a href="{{ url_for('queue') }}">Queue</a>
+    <a href="{{ url_for('buyers_page') }}">Buyers</a>
+    <a href="{{ url_for('deals_page') }}" class="current">Deals</a>
+    <a href="{{ url_for('search_page') }}">Search</a>
+    <a href="{{ url_for('outreach_page') }}">Outreach</a>
+  </nav>
+</div>
+
+<div class="header-row"><h1>Deals</h1><div class="meta">under contract or assigned</div></div>
+
+{% if deals %}
+<table>
+  <thead><tr><th>Property</th><th>Stage</th><th>Contract</th><th>Best buyer offer</th><th>Projected fee</th><th>Inspection</th><th>Closing</th></tr></thead>
+  <tbody>
+  {% for d in deals %}
+    <tr>
+      <td><a href="{{ url_for('lead_detail', lead_id=d.id) }}">{{ d.property_address }}</a></td>
+      <td>{{ d.stage }}</td>
+      <td>{% if d.our_offer %}${{ '{:,.0f}'.format(d.our_offer) }}{% else %}—{% endif %}</td>
+      <td>{% if d.best_offer %}${{ '{:,.0f}'.format(d.best_offer) }}{% else %}—{% endif %}</td>
+      <td>{% if d.fee is not none %}${{ '{:,.0f}'.format(d.fee) }}{% else %}—{% endif %}</td>
+      <td>{{ d.inspection_label }}</td>
+      <td>{{ d.closing_label }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="hint">No deals yet. Move a lead to the under_contract stage and it shows up here.</p>
+{% endif %}
+
+</body>
+</html>
+"""
+
+
+
+def _days_label(iso):
+    if not iso:
+        return "—"
+    try:
+        days = (datetime.date.fromisoformat(iso) - datetime.date.today()).days
+    except ValueError:
+        return iso
+    if days < 0:
+        return f"{iso} ({-days}d past)"
+    if days == 0:
+        return f"{iso} (today)"
+    return f"{iso} ({days}d left)"
+
+
+@app.route("/deals")
+def deals_page():
+    conn = get_db()
+    deals = db_module.list_deals(conn)
+    for d in deals:
+        d["fee"] = (d["best_offer"] - d["our_offer"]
+                    if d.get("best_offer") and d.get("our_offer") else None)
+        d["inspection_label"] = _days_label(d.get("inspection_deadline"))
+        d["closing_label"] = _days_label(d.get("closing_date"))
+    return render_template_string(BUYERS_TPL.split("<body>")[0] + _DEALS_BODY, deals=deals)
+
+
+_NEWLEAD_BODY = """<body>
+
+<div class="site-header">
+  <a class="site-logo" href="{{ url_for('queue') }}">Dahlgren's Real Estate</a>
+  <nav>
+    <a href="{{ url_for('queue') }}" class="current">Queue</a>
+    <a href="{{ url_for('buyers_page') }}">Buyers</a>
+    <a href="{{ url_for('deals_page') }}">Deals</a>
+    <a href="{{ url_for('search_page') }}">Search</a>
+    <a href="{{ url_for('outreach_page') }}">Outreach</a>
+  </nav>
+</div>
+
+{% with messages = get_flashed_messages() %}
+  {% for m in messages %}<div class="flash">{{ m }}</div>{% endfor %}
+{% endwith %}
+
+<div class="header-row"><h1>Add lead</h1></div>
+
+<form method="post" action="{{ url_for('new_lead') }}" style="max-width:520px;display:grid;gap:10px">
+  <input name="property_address" placeholder="Property address (606 Leavert Ave, Memphis, TN 38127)" required />
+  <input name="zip_code" placeholder="Zip" />
+  <input name="parcel_id" placeholder="Parcel ID" />
+  <input name="owner_name" placeholder="Owner name" />
+  <input name="owner_phone" placeholder="Owner phone" />
+  <input name="owner_email" placeholder="Owner email" />
+  <input name="estimated_arv" inputmode="decimal" placeholder="ARV" />
+  <input name="estimated_repair" inputmode="decimal" placeholder="Repairs" />
+  <input name="seller_asking" inputmode="decimal" placeholder="Seller asking" />
+  <input name="our_offer" inputmode="decimal" placeholder="Our offer / contract price" />
+  <select name="stage">{% for s in stages %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select>
+  <textarea name="notes" rows="3" placeholder="Notes"></textarea>
+  <div><button type="submit" class="primary">Add lead</button></div>
+</form>
+
+</body>
+</html>
+"""
+
+
+
+@app.route("/leads/new", methods=["GET", "POST"])
+def new_lead():
+    conn = get_db()
+    if request.method == "POST":
+        f = request.form
+        address = (f.get("property_address") or "").strip()
+        if not address:
+            flash("address is required")
+            return redirect(url_for("new_lead"))
+        data = {"property_address": address, "source_list": "manual"}
+        for k in ("zip_code", "parcel_id", "owner_name", "owner_phone",
+                  "owner_email", "notes"):
+            data[k] = (f.get(k) or "").strip() or None
+        for k in ("estimated_arv", "estimated_repair", "seller_asking", "our_offer"):
+            v = _money(f.get(k))
+            if v == "bad":
+                flash(f"{k.replace('_', ' ')} must be a number, nothing saved")
+                return redirect(url_for("new_lead"))
+            data[k] = v
+        stage = f.get("stage")
+        data["stage"] = stage if stage in db_module.LEAD_STAGES else "new"
+        s = score_lead(data, matching_buyers=0)
+        data["score"] = s["total"]
+        data["score_confidence"] = s["confidence"]
+        lead_id = db_module.insert_lead(conn, data)
+        flash("lead added")
+        return redirect(url_for("lead_detail", lead_id=lead_id))
+    return render_template_string(BUYERS_TPL.split("<body>")[0] + _NEWLEAD_BODY, stages=db_module.LEAD_STAGES)
+
+
 @app.route("/leads/<lead_id>/stage", methods=["POST"])
 def lead_set_stage(lead_id):
     conn = get_db()
@@ -1198,7 +1552,7 @@ BUYERS_TPL = """
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Buyers — Wholesale tool</title>
+<title>Buyers — Dahlgren's Real Estate</title>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -1236,7 +1590,7 @@ BUYERS_TPL = """
     padding-bottom: 1.15rem;
     border-bottom: 1px solid #262d38;
   }
-  .site-logo img { height: 70px; display: block; }
+  .site-logo { color: #e8eaed; font-size: 22px; font-weight: 600; text-decoration: none; letter-spacing: 0.2px; }
   nav {
     display: flex;
     gap: 1.75rem;
@@ -1382,10 +1736,13 @@ BUYERS_TPL = """
 <body>
 
 <div class="site-header">
-  <a class="site-logo" href="{{ url_for('queue') }}"><img src="{{ url_for('static', filename='logo.png') }}" alt="Dogman's Flip Ops" /></a>
+  <a class="site-logo" href="{{ url_for('queue') }}">Dahlgren's Real Estate</a>
   <nav>
     <a href="{{ url_for('queue') }}">Queue</a>
     <a href="{{ url_for('buyers_page') }}" class="current">Buyers</a>
+    <a href="{{ url_for('deals_page') }}">Deals</a>
+    <a href="{{ url_for('search_page') }}">Search</a>
+    <a href="{{ url_for('outreach_page') }}">Outreach</a>
   </nav>
 </div>
 
@@ -1499,8 +1856,102 @@ def buyers_page():
 
 
 # ---------------------------------------------------------------------------
+# Search (addresses and names)
+# ---------------------------------------------------------------------------
+
+_SEARCH_BODY = """<body>
+
+<div class="site-header">
+  <a class="site-logo" href="{{ url_for('queue') }}">Dahlgren's Real Estate</a>
+  <nav>
+    <a href="{{ url_for('queue') }}">Queue</a>
+    <a href="{{ url_for('buyers_page') }}">Buyers</a>
+    <a href="{{ url_for('deals_page') }}">Deals</a>
+    <a href="{{ url_for('search_page') }}" class="current">Search</a>
+    <a href="{{ url_for('outreach_page') }}">Outreach</a>
+  </nav>
+</div>
+
+<div class="header-row"><h1>Search</h1></div>
+
+<form method="get" action="{{ url_for('search_page') }}" style="margin-bottom:1.5rem">
+  <input type="text" name="q" value="{{ q }}" placeholder="Address, name, phone, or parcel" autofocus style="width:100%;max-width:520px;padding:0.6rem 0.8rem;font-size:14px;background:#161b22;color:#e8eaed;border:1px solid #3a4252;border-radius:6px" />
+  <button type="submit" class="primary" style="margin-left:6px">Search</button>
+</form>
+
+{% if q %}
+  <h2 style="font-size:15px">Leads ({{ leads | length }})</h2>
+  {% if leads %}
+  <table>
+    <thead><tr><th>Address</th><th>Owner</th><th>Phone</th><th>Stage</th></tr></thead>
+    <tbody>
+    {% for l in leads %}
+      <tr>
+        <td><a href="{{ url_for('lead_detail', lead_id=l.id) }}">{{ l.property_address }}</a></td>
+        <td>{{ l.owner_name or "" }}{% if l.owner_name_2 %} / {{ l.owner_name_2 }}{% endif %}</td>
+        <td>{{ l.owner_phone or "" }}</td>
+        <td>{{ l.stage or "" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="hint">No leads match.</p>{% endif %}
+
+  <h2 style="font-size:15px;margin-top:2rem">Buyers ({{ buyers | length }})</h2>
+  {% if buyers %}
+  <table>
+    <thead><tr><th>Name</th><th>Contact</th><th>Phone</th><th>Email</th></tr></thead>
+    <tbody>
+    {% for b in buyers %}
+      <tr>
+        <td>{{ b.name }}</td><td>{{ b.primary_contact or "" }}</td>
+        <td>{{ b.phone or "" }}</td><td>{{ b.email or "" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="hint">No buyers match.</p>{% endif %}
+{% endif %}
+
+</body>
+</html>
+"""
+
+SEARCH_TPL = BUYERS_TPL.split("<body>")[0] + _SEARCH_BODY
+
+
+@app.route("/search")
+def search_page():
+    q = (request.args.get("q") or "").strip()
+    leads, buyers = [], []
+    if q:
+        conn = get_db()
+        leads = db_module.search_leads(conn, q)
+        buyers = db_module.search_buyers(conn, q)
+    return render_template_string(SEARCH_TPL, q=q, leads=leads, buyers=buyers)
+
+
+# ---------------------------------------------------------------------------
 # CSV import
 # ---------------------------------------------------------------------------
+
+@app.route("/mailed", methods=["POST"])
+def mailed():
+    conn = get_db()
+    f = request.files.get("csv")
+    try:
+        date = datetime.date.fromisoformat(request.form.get("date", "")).isoformat()
+        rows = list(csv.DictReader(io.StringIO(f.read().decode("utf-8-sig"))))
+    except (ValueError, AttributeError):
+        flash("Pick a CSV file and a date.")
+        return redirect(url_for("queue"))
+    marked, missing = db_module.mark_mailed(conn, rows, date)
+    note = f"Marked {marked} addresses as mailed."
+    if missing:
+        note += f" Not found: {', '.join(missing[:10])}" + (f" and {len(missing) - 10} more" if len(missing) > 10 else "")
+    flash(note)
+    return redirect(url_for("queue", view="reached"))
+
 
 @app.route("/import", methods=["POST"])
 def import_csv():
@@ -1526,10 +1977,209 @@ def import_csv():
     return redirect(url_for("queue"))
 
 
+
+# ---------------------------------------------------------------------------
+# Skip trace import + email outreach
+# ---------------------------------------------------------------------------
+
+import re as _re
+import time as _time
+
+_EMAIL_RE = _re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+MAX_BATCH = 25
+
+
+def _first_col(row, names):
+    """Return first non-empty value among columns whose header contains any name."""
+    for key, val in row.items():
+        k = (key or "").lower()
+        if any(n in k for n in names) and (val or "").strip():
+            yield val.strip()
+
+
+def _clean_phone(v):
+    d = "".join(c for c in v if c.isdigit())
+    if len(d) == 11 and d.startswith("1"):
+        d = d[1:]
+    return f"({d[:3]}) {d[3:6]}-{d[6:]}" if len(d) == 10 else ""
+
+
+def _outreach_candidates(conn):
+    rows = conn.execute(
+        "SELECT * FROM leads WHERE owner_email IS NOT NULL AND owner_email != ''"
+        " AND opted_out = 0 AND stage IN ('new', 'attempted')"
+        " AND lower(COALESCE(owner_name, '')) NOT LIKE '%stanley ware%'"
+        " AND id NOT IN (SELECT lead_id FROM messages WHERE channel = 'email'"
+        " AND direction = 'outbound') ORDER BY score DESC NULLS LAST").fetchall()
+    # One email per person: skip an address we already emailed on another house,
+    # and keep only the best scoring house per address within the queue.
+    emailed = {r[0] for r in conn.execute(
+        "SELECT lower(l.owner_email) FROM leads l JOIN messages m ON m.lead_id = l.id"
+        " WHERE m.channel = 'email' AND m.direction = 'outbound'"
+        " AND l.owner_email IS NOT NULL")}
+    out, seen = [], set()
+    for r in rows:
+        key = (r["owner_email"] or "").strip().lower()
+        if key in emailed or key in seen:
+            continue
+        seen.add(key)
+        out.append(dict(r))
+    return out
+
+
+@app.route("/skiptrace", methods=["POST"])
+def skiptrace_import():
+    conn = get_db()
+    f = request.files.get("csv")
+    try:
+        rows = list(csv.DictReader(io.StringIO(f.read().decode("utf-8-sig"))))
+    except (AttributeError, UnicodeDecodeError):
+        flash("Pick a skip trace CSV file.")
+        return redirect(url_for("outreach_page"))
+    index = {}
+    for r in conn.execute("SELECT id, property_address, zip_code, owner_email, owner_phone FROM leads"):
+        index.setdefault(db_module._street_key(r["property_address"]), []).append(r)
+    updated, emails, phones, missing = 0, 0, 0, []
+    for row in rows:
+        address = next(_first_col(row, ["property address", "address"]), "")
+        if not address:
+            continue
+        zip_code = next(_first_col(row, ["property zip", "zip"]), "")[:5]
+        matches = [r for r in index.get(db_module._street_key(address), [])
+                   if not zip_code or not r["zip_code"] or r["zip_code"][:5] == zip_code]
+        if not matches:
+            missing.append(address)
+            continue
+        good_emails = [e for e in _first_col(row, ["email"]) if _EMAIL_RE.match(e)]
+        good_phones = [p for p in (_clean_phone(v) for v in _first_col(row, ["phone", "mobile", "cell"])) if p]
+        for r in matches:
+            sets, vals = [], []
+            if good_emails and not r["owner_email"]:
+                sets.append("owner_email = ?"); vals.append(good_emails[0]); emails += 1
+            if good_phones and not r["owner_phone"]:
+                sets.append("owner_phone = ?"); vals.append(good_phones[0]); phones += 1
+            if sets:
+                conn.execute(f"UPDATE leads SET {', '.join(sets)} WHERE id = ?", vals + [r["id"]])
+                updated += 1
+    conn.commit()
+    note = f"Skip trace: updated {updated} leads ({emails} emails, {phones} phones)."
+    if missing:
+        note += f" Not found: {len(missing)} addresses."
+    flash(note)
+    return redirect(url_for("outreach_page"))
+
+
+@app.route("/outreach")
+def outreach_page():
+    conn = get_db()
+    cands = _outreach_candidates(conn)
+    for c in cands:
+        d = compose(c, archetype=c.get("archetype") or "general", channel="email",
+                    sender_name=SENDER_NAME, sender_phone=SENDER_PHONE,
+                    business_name=BUSINESS_NAME, business_address=BUSINESS_ADDRESS)
+        c["subject"], c["body"] = d["subject"], d["body"]
+    return render_template_string(
+        BUYERS_TPL.split("<body>")[0] + _OUTREACH_BODY, cands=cands,
+        smtp_ok=email_configured(), address_ok=bool(BUSINESS_ADDRESS.strip()),
+        max_batch=MAX_BATCH)
+
+
+@app.route("/outreach/send", methods=["POST"])
+def outreach_send():
+    conn = get_db()
+    if not email_configured():
+        flash("Gmail is not set up yet (SMTP_USER and SMTP_PASS).")
+        return redirect(url_for("outreach_page"))
+    if not BUSINESS_ADDRESS.strip():
+        flash("Set BUSINESS_ADDRESS first. Email rules require a real mailing address in every email.")
+        return redirect(url_for("outreach_page"))
+    ids = request.form.getlist("lead_id")[:MAX_BATCH]
+    allowed = {c["id"] for c in _outreach_candidates(conn)}
+    sent, failed = 0, []
+    for lead_id in ids:
+        if lead_id not in allowed:
+            continue
+        lead = db_module.get_lead(conn, lead_id)
+        d = compose(lead, archetype=lead.get("archetype") or "general", channel="email",
+                    sender_name=SENDER_NAME, sender_phone=SENDER_PHONE,
+                    business_name=BUSINESS_NAME, business_address=BUSINESS_ADDRESS)
+        res = send_email(to=lead["owner_email"], subject=d["subject"] or "Your house", body=d["body"])
+        if res.sent:
+            db_module.log_message(conn, lead_id=lead_id, direction="outbound", channel="email",
+                                  body=d["body"], subject=d["subject"], template_id=d["template_id"])
+            sent += 1
+            _time.sleep(3)
+        else:
+            failed.append(res.error)
+            if "auth" in (res.error or "").lower():
+                break
+    note = f"Sent {sent} emails."
+    if failed:
+        note += f" {len(failed)} failed: {failed[0]}"
+    flash(note)
+    return redirect(url_for("outreach_page"))
+
+
+_OUTREACH_BODY = """<body>
+
+<div class="site-header">
+  <a class="site-logo" href="{{ url_for('queue') }}">Dahlgren's Real Estate</a>
+  <nav>
+    <a href="{{ url_for('queue') }}">Queue</a>
+    <a href="{{ url_for('buyers_page') }}">Buyers</a>
+    <a href="{{ url_for('deals_page') }}">Deals</a>
+    <a href="{{ url_for('search_page') }}">Search</a>
+    <a href="{{ url_for('outreach_page') }}" class="current">Outreach</a>
+  </nav>
+</div>
+
+{% with messages = get_flashed_messages() %}
+  {% for m in messages %}<div class="flash">{{ m }}</div>{% endfor %}
+{% endwith %}
+
+<div class="section-divider">
+  <h2>1. Import skip trace results</h2>
+  <form class="import-form" action="{{ url_for('skiptrace_import') }}" method="post" enctype="multipart/form-data">
+    <input type="file" name="csv" accept=".csv" required />
+    <button class="primary" type="submit">Import</button>
+    <span class="hint">CSV with a property address column and email and phone columns. Matches your leads by address.</span>
+  </form>
+</div>
+
+<div class="section-divider">
+  <h2>2. Review and send ({{ cands|length }} ready)</h2>
+  {% if not smtp_ok %}<p class="hint">Gmail is not set up yet, so sending is off. Preview only.</p>{% endif %}
+  {% if not address_ok %}<p class="hint">BUSINESS_ADDRESS is empty. Sending is off until you set it.</p>{% endif %}
+  <p class="hint">Only leads with an email, not opted out, never emailed. Max {{ max_batch }} per batch. Nothing sends until you press the button.</p>
+  <form method="post" action="{{ url_for('outreach_send') }}">
+    {% for c in cands %}
+      <details style="margin: 0.5rem 0; padding: 0.6rem 0.9rem; background: #1e242d; border: 1px solid #262d38; border-radius: 8px;">
+        <summary>
+          <input type="checkbox" name="lead_id" value="{{ c.id }}" {% if loop.index <= 10 %}checked{% endif %} />
+          {{ c.owner_name or '(no name)' }} · {{ c.property_address }} · {{ c.owner_email }}
+        </summary>
+        <pre style="white-space: pre-wrap; margin-top: 0.6rem;"><strong>{{ c.subject }}</strong>
+
+{{ c.body }}</pre>
+      </details>
+    {% endfor %}
+    {% if not cands %}<p class="hint">No leads with emails yet. Import a skip trace file above.</p>{% endif %}
+    {% if cands and smtp_ok and address_ok %}
+      <button class="primary" type="submit" onclick="return confirm('Send the checked emails now?')">Send checked emails</button>
+    {% endif %}
+  </form>
+</div>
+
+</body>
+</html>
+"""
+
 # ---------------------------------------------------------------------------
 # Entry
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "5000"))
-    app.run(host="0.0.0.0", port=port, debug=False)
+    # LOCAL_RELOAD=1 (set by start_app.command) restarts the app by itself when a file changes
+    app.run(host="0.0.0.0", port=port, debug=False,
+            use_reloader=os.environ.get("LOCAL_RELOAD") == "1")

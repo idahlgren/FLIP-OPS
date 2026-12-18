@@ -98,6 +98,11 @@ CREATE TABLE IF NOT EXISTS leads (
     stage                TEXT NOT NULL DEFAULT 'new',
     stage_changed_at     TEXT,
     seller_asking        REAL,
+    our_offer            REAL,
+    next_action_date     TEXT,
+    next_action          TEXT,
+    inspection_deadline  TEXT,
+    closing_date         TEXT,
 
     -- meta
     source_list          TEXT,       -- PropStream list name or manual entry
@@ -186,6 +191,13 @@ LEAD_STAGES = (
 
 def init_schema(db: sqlite3.Connection):
     db.executescript(SCHEMA)
+    # Migration: add columns introduced after the first release.
+    have = {r[1] for r in db.execute("PRAGMA table_info(leads)").fetchall()}
+    for col, typ in (("our_offer", "REAL"), ("next_action_date", "TEXT"),
+                     ("next_action", "TEXT"), ("inspection_deadline", "TEXT"),
+                     ("closing_date", "TEXT")):
+        if col not in have:
+            db.execute(f"ALTER TABLE leads ADD COLUMN {col} {typ}")
     db.commit()
 
 
@@ -303,6 +315,86 @@ def queue_counts(db: sqlite3.Connection) -> dict:
 # ---------------------------------------------------------------------------
 # Messages
 # ---------------------------------------------------------------------------
+
+def _street_key(address: str) -> str:
+    """Street line only, lowercased, without punctuation: '210majubaave'."""
+    return "".join(c for c in (address or "").split(",")[0].lower() if c.isalnum())
+
+
+def mark_mailed(db: sqlite3.Connection, rows: list[dict], date: str) -> tuple[int, list[str]]:
+    """
+    Record a letter as mailed on `date` (YYYY-MM-DD) for each row that has an
+    Address (and optionally Zip). Safe to run twice.
+    Returns (addresses marked, addresses not found).
+    """
+    index: dict = {}
+    by_owner: dict = {}
+    for r in db.execute("SELECT id, property_address, zip_code, stage, owner_name,"
+                        " owner_mailing FROM leads"):
+        index.setdefault(_street_key(r["property_address"]), []).append(r)
+        okey = ((r["owner_name"] or "").strip().lower(), _street_key(r["owner_mailing"]))
+        if okey[0] and okey[1]:
+            by_owner.setdefault(okey, []).append(r)
+
+    marked, missing, when = 0, [], f"{date}T12:00:00+00:00"
+    for row in rows:
+        address = (row.get("Address") or row.get("Property Address") or "").strip()
+        if not address:
+            continue
+        zip_code = (row.get("Zip") or row.get("Property Zip") or "").strip()[:5]
+        matches = [r for r in index.get(_street_key(address), [])
+                   if not zip_code or not r["zip_code"] or r["zip_code"][:5] == zip_code]
+        if not matches:
+            missing.append(address)
+            continue
+        # One letter reaches the owner, so every other house with the same owner
+        # name and mailing address counts as mailed too (no repeat letters later).
+        seen_ids = {m["id"] for m in matches}
+        for m in list(matches):
+            okey = ((m["owner_name"] or "").strip().lower(), _street_key(m["owner_mailing"]))
+            for sib in by_owner.get(okey, []):
+                if sib["id"] not in seen_ids:
+                    seen_ids.add(sib["id"])
+                    matches.append(sib)
+        for r in matches:
+            already = db.execute(
+                "SELECT 1 FROM messages WHERE lead_id = ? AND channel = 'mail'"
+                " AND direction = 'outbound' AND substr(created_at, 1, 10) = ?",
+                (r["id"], date)).fetchone()
+            if already:
+                continue
+            db.execute(
+                "INSERT INTO messages (id, lead_id, created_at, direction, channel,"
+                " body) VALUES (?, ?, ?, 'outbound', 'mail', 'Letter mailed')",
+                (_id("msg"), r["id"], when))
+            if r["stage"] == "new":
+                set_stage(db, r["id"], "attempted")
+        marked += 1
+    db.commit()
+    return marked, missing
+
+
+def last_outreach(db: sqlite3.Connection) -> dict:
+    """{lead_id: (channel, 'YYYY-MM-DD')} for the latest outbound message."""
+    rows = db.execute(
+        "SELECT lead_id, channel, created_at FROM messages"
+        " WHERE direction = 'outbound' ORDER BY created_at").fetchall()
+    return {r["lead_id"]: (r["channel"], r["created_at"][:10]) for r in rows}
+
+
+def reached_leads(db: sqlite3.Connection) -> list[dict]:
+    """Every lead we have contacted, one per address, best score first."""
+    rows = db.execute(
+        "SELECT * FROM leads WHERE id IN"
+        " (SELECT lead_id FROM messages WHERE direction = 'outbound')"
+        " ORDER BY score DESC").fetchall()
+    seen, out = set(), []
+    for r in rows:
+        key = (_street_key(r["property_address"]), r["zip_code"])
+        if key not in seen:
+            seen.add(key)
+            out.append(dict(r))
+    return out
 
 def log_message(db: sqlite3.Connection, *, lead_id: str, direction: str,
                 channel: str, body: str, subject: Optional[str] = None,
@@ -482,7 +574,8 @@ def _lead_columns() -> list[str]:
         "absentee_miles", "years_owned", "code_violations", "evictions_12mo",
         "divorce", "bankruptcy", "expired_listing_days",
         "score", "score_confidence", "archetype",
-        "stage", "stage_changed_at", "seller_asking",
+        "stage", "stage_changed_at", "seller_asking", "our_offer",
+        "next_action_date", "next_action", "inspection_deadline", "closing_date",
         "source_list", "opted_out", "dead_reason", "notes",
     ]
 
@@ -585,3 +678,69 @@ if __name__ == "__main__":
     lead = get_lead(db, lead_id)
     print(f"\nAfter 'please stop' reply — stage: {lead['stage']}, "
           f"opted_out: {lead['opted_out']}")
+
+
+def search_leads(db: sqlite3.Connection, q: str, limit: int = 50) -> list[dict]:
+    """Substring search on address, owner names, parcel id, and owner phone."""
+    like = f"%{q.strip()}%"
+    digits = "".join(ch for ch in q if ch.isdigit())
+    dlike = f"%{digits}%" if len(digits) >= 4 else "%@@nomatch@@%"
+    rows = db.execute(
+        "SELECT * FROM leads WHERE property_address LIKE ? OR owner_name LIKE ? "
+        "OR owner_name_2 LIKE ? OR parcel_id LIKE ? "
+        "OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(owner_phone,'-',''),'(',''),')',''),' ',''),'.','') LIKE ? "
+        "ORDER BY score DESC NULLS LAST LIMIT ?",
+        (like, like, like, like, dlike, limit),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def search_buyers(db: sqlite3.Connection, q: str, limit: int = 50) -> list[dict]:
+    """Substring search on buyer name, primary contact, and phone."""
+    like = f"%{q.strip()}%"
+    digits = "".join(ch for ch in q if ch.isdigit())
+    dlike = f"%{digits}%" if len(digits) >= 4 else "%@@nomatch@@%"
+    rows = db.execute(
+        "SELECT * FROM buyers WHERE name LIKE ? OR primary_contact LIKE ? "
+        "OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone,'-',''),'(',''),')',''),' ',''),'.','') LIKE ? "
+        "ORDER BY name LIMIT ?",
+        (like, like, dlike, limit),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Follow-ups, deals, offer status
+# ---------------------------------------------------------------------------
+
+def due_followups(db: sqlite3.Connection, today: str) -> list[dict]:
+    """Leads with a next-action date on or before `today` (YYYY-MM-DD)."""
+    rows = db.execute(
+        "SELECT * FROM leads WHERE next_action_date IS NOT NULL "
+        "AND next_action_date != '' AND next_action_date <= ? "
+        "AND stage NOT IN ('dead', 'assigned') ORDER BY next_action_date",
+        (today,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_deals(db: sqlite3.Connection) -> list[dict]:
+    """Leads under contract or assigned, with the best live buyer offer."""
+    rows = db.execute(
+        "SELECT l.*, (SELECT MAX(o.offered_price) FROM offers o "
+        "             WHERE o.lead_id = l.id AND o.status NOT IN ('passed', 'fell_through')) "
+        "        AS best_offer "
+        "FROM leads l WHERE l.stage IN ('under_contract', 'assigned') "
+        "ORDER BY CASE WHEN l.closing_date IS NULL OR l.closing_date = '' THEN 1 ELSE 0 END, "
+        "l.closing_date"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+OFFER_STATUSES = ("sent", "interested", "matched", "passed", "closed", "fell_through")
+
+
+def set_offer_status(db: sqlite3.Connection, offer_id: str, status: str):
+    assert status in OFFER_STATUSES, f"bad status {status!r}"
+    db.execute("UPDATE offers SET status = ? WHERE id = ?", (status, offer_id))
+    db.commit()
