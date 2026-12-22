@@ -573,7 +573,7 @@ THANKS = """
     <h1 style="font-size:clamp(30px,4.4vw,46px)">Your rough cash range</h1>
     <div class="card" style="margin:22px 0">
       <div style="font:400 clamp(40px,7vw,72px) var(--serif);color:var(--ink)">${{ "{:,}".format(rng[0]) }} to ${{ "{:,}".format(rng[1]) }}</div>
-      <p class="muted" style="margin:8px 0 0">For {{ address }}, as is.</p>
+      <p class="muted" style="margin:8px 0 0">For {{ property_address }}, as is.</p>
     </div>
     <div class="card" style="text-align:left;margin:0 0 22px">
       <div class="eyebrow">How this number works</div>
@@ -739,7 +739,7 @@ def offer():
             f"{form_vals['name']} {form_vals['phone']} {form_vals['email']}\n"
             f"{address_full}\n{notes}\nPhotos: {saved}")
 
-    return _render("Thank you", THANKS, rng=rng, address=form_vals["address"])
+    return _render("Thank you", THANKS, rng=rng, property_address=form_vals["address"])
 
 
 STUCK = """
@@ -792,13 +792,13 @@ def stuck():
             "notes": notes,
         })
         _notify("New sticky situation lead", f"{f.get('name')} {f.get('phone')}\n{f.get('address')}\n{notes}")
-        return _render("Thank you", THANKS, rng=None, address="")
+        return _render("Thank you", THANKS, rng=None)
     return _render("Am I f*cked?", STUCK, situations=SITUATIONS)
 
 
 @bp.route("/site/thanks")
 def thanks():
-    return _render("Thank you", THANKS, rng=None, address="")
+    return _render("Thank you", THANKS, rng=None)
 
 
 @bp.route("/site/join", methods=["GET", "POST"])
