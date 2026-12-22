@@ -22,13 +22,15 @@ Seller submissions are saved as new leads (source_list "Website", stage
 in an "uploads" folder (on Railway that is the /data volume).
 Internal list with photos: /website-leads (behind Basic Auth).
 
-If SMTP is set up and NOTIFY_EMAIL is set, Isaac gets an email for each
-submission.
+If NOTIFY_EMAIL and RESEND_API_KEY (or SMTP) are set, Isaac gets an email for
+each submission.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import urllib.request
 import uuid
 from flask import (Blueprint, request, redirect, abort, render_template_string,
                    send_from_directory, url_for, jsonify, current_app)
@@ -132,15 +134,36 @@ def estimate_range(zip_code: str, sqft: int, condition: str):
 
 
 def _notify(subject: str, body: str):
+    """Email Isaac about a website submission. Uses Resend (HTTPS) when
+    RESEND_API_KEY is set, because Railway blocks SMTP below the Pro plan."""
     to = os.environ.get("NOTIFY_EMAIL", "").strip()
     if not to:
+        print("lead alert skipped: NOTIFY_EMAIL not set", flush=True)
         return
     try:
+        key = os.environ.get("RESEND_API_KEY", "").strip()
+        if key:
+            req = urllib.request.Request(
+                "https://api.resend.com/emails",
+                data=json.dumps({
+                    "from": os.environ.get("NOTIFY_FROM", "").strip()
+                            or "Dahlgren's Real Estate <onboarding@resend.dev>",
+                    "to": [to], "subject": " ".join(subject.split()), "text": body,
+                }).encode(),
+                headers={"Authorization": f"Bearer {key}",
+                         "Content-Type": "application/json",
+                         "User-Agent": "dahlgrens-website/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=10):
+                print("lead alert sent", flush=True)
+            return
         from email_sender import send_email, is_configured
-        if is_configured():
-            send_email(to=to, subject=subject, body=body)
-    except Exception:
-        pass  # never break the seller's submission over an email problem
+        if not is_configured():
+            print("lead alert skipped: no email service set up", flush=True)
+            return
+        send_email(to=to, subject=subject, body=body)
+    except Exception as e:  # never break the seller's submission over an email problem
+        print(f"lead alert failed: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
 
 
 # ---------------------------------------------------------------------------
